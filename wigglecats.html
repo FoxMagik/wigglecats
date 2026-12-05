@@ -222,6 +222,123 @@
         <span id="toast-text">Notification</span>
     </div>
 
+    <!-- FIREBASE CLOUD MULTIPLAYER SYNC -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'wigglecats-mp';
+        let db = null;
+        let auth = null;
+        let currentUser = null;
+
+        async function initCloud() {
+            if (typeof __firebase_config === 'undefined') return;
+            try {
+                const firebaseConfig = JSON.parse(__firebase_config);
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                currentUser = auth.currentUser;
+            } catch (err) {
+                console.error("Multiplayer init error:", err);
+            }
+        }
+        initCloud();
+
+        // Expose cloud bridge to game engine
+        window.mpBridge = {
+            isReady: () => !!(db && currentUser),
+            getUid: () => currentUser ? currentUser.uid : null,
+
+            // Sync player position & rotation
+            syncPlayer: async (serverId, data) => {
+                if (!db || !currentUser) return;
+                try {
+                    const ref = doc(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_players`, currentUser.uid);
+                    await setDoc(ref, { ...data, uid: currentUser.uid, lastSeen: Date.now() }, { merge: true });
+                } catch (e) {}
+            },
+
+            // Sync newly hatched Wigglecat
+            publishCat: async (serverId, catData) => {
+                if (!db || !currentUser) return;
+                try {
+                    const ref = doc(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_cats`, catData.id);
+                    await setDoc(ref, catData);
+                } catch (e) {}
+            },
+
+            // Sync planted tree or built house
+            publishBuild: async (serverId, buildData) => {
+                if (!db || !currentUser) return;
+                try {
+                    const col = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_builds`);
+                    await addDoc(col, buildData);
+                } catch (e) {}
+            },
+
+            // Send live chat message
+            publishChat: async (serverId, sender, text) => {
+                if (!db || !currentUser) return;
+                try {
+                    const col = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_chat`);
+                    await addDoc(col, { sender, text, uid: currentUser.uid, ts: Date.now() });
+                } catch (e) {}
+            },
+
+            // Subscribe to all room updates
+            subscribeRoom: (serverId, callbacks) => {
+                if (!db || !currentUser) return;
+
+                // 1. Players listener
+                const playersCol = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_players`);
+                onSnapshot(playersCol, (snap) => {
+                    const now = Date.now();
+                    const active = {};
+                    snap.forEach(d => {
+                        const p = d.data();
+                        if (p.uid !== currentUser.uid && (now - (p.lastSeen || 0) < 20000)) {
+                            active[p.uid] = p;
+                        }
+                    });
+                    callbacks.onPlayers(active);
+                }, err => console.error(err));
+
+                // 2. Shared Wigglecats listener
+                const catsCol = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_cats`);
+                onSnapshot(catsCol, (snap) => {
+                    const list = [];
+                    snap.forEach(d => list.push(d.data()));
+                    callbacks.onCats(list);
+                }, err => console.error(err));
+
+                // 3. Shared Builds (Trees & Houses) listener
+                const buildsCol = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_builds`);
+                onSnapshot(buildsCol, (snap) => {
+                    const list = [];
+                    snap.forEach(d => list.push({ id: d.id, ...d.data() }));
+                    callbacks.onBuilds(list);
+                }, err => console.error(err));
+
+                // 4. Shared Chat listener
+                const chatCol = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_chat`);
+                onSnapshot(chatCol, (snap) => {
+                    const msgs = [];
+                    snap.forEach(d => msgs.push({ id: d.id, ...d.data() }));
+                    msgs.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+                    callbacks.onChat(msgs);
+                }, err => console.error(err));
+            }
+        };
+    </script>
+
     <!-- GAME ENGINE & MULTIPLAYER SCRIPT -->
     <script>
         // --- GLOBAL STATE ---
@@ -236,6 +353,10 @@
         let wigglecats = [];
         let trees = [];
         let houses = [];
+        let remotePlayers = {}; // uid -> { group, targetPos, targetRot, name, isMoving }
+        let syncedBuildIds = new Set();
+        let syncedChatIds = new Set();
+        let lastSyncTime = 0;
 
         // Three.js Core
         let scene, camera, renderer, clock;
@@ -296,7 +417,7 @@
             const tagInput = document.getElementById('input-gamertag').value.trim();
             const srvInput = document.getElementById('input-server').value.trim();
             if (tagInput) myGamertag = tagInput;
-            if (srvInput) serverName = srvInput;
+            if (srvInput) serverName = srvInput.toLowerCase().replace(/[^a-z0-9-_]/g, '-');
 
             document.getElementById('join-screen').classList.add('hidden');
             document.getElementById('game-ui').classList.remove('hidden');
@@ -304,6 +425,7 @@
             document.getElementById('hud-player-name').innerText = myGamertag;
 
             initGameEngine();
+            startMultiplayerSync();
             showToast(`Joined server "${serverName}" as ${myGamertag}! 🌿`, "fa-globe");
         }
 
@@ -353,7 +475,11 @@
             const input = document.getElementById('chat-input');
             const msg = input.value.trim();
             if(!msg) return;
-            appendChatMessage(myGamertag, msg, true);
+            if (window.mpBridge && window.mpBridge.isReady()) {
+                window.mpBridge.publishChat(serverName, myGamertag, msg);
+            } else {
+                appendChatMessage(myGamertag, msg, true);
+            }
             input.value = '';
         }
 
@@ -406,19 +532,23 @@
 
         // --- PROCEDURAL WIGGLECAT CLASS ---
         class Wigglecat {
-            constructor(name) {
-                this.id = 'cat_' + Math.random().toString(36).substr(2, 9);
-                this.name = name || 'Wiggly';
-                this.lengthFactor = 0.8 + Math.random() * 1.2;
-                this.legCount = [4, 6, 8][Math.floor(Math.random() * 3)];
-                this.wingType = ['none', 'dove', 'bat', 'ladybug'][Math.floor(Math.random() * 4)];
-                this.pattern = Math.random() > 0.5 ? 'polka' : 'striped';
-                this.primaryColor = new THREE.Color().setHSL(Math.random(), 0.75, 0.65);
-                this.patternColor = new THREE.Color().setHSL(Math.random(), 0.85, 0.45);
-                this.wiggleFactor = 0.8 + Math.random() * 0.8;
+            constructor(name, preset = null) {
+                this.id = (preset && preset.id) ? preset.id : ('cat_' + Math.random().toString(36).substr(2, 9));
+                this.name = (preset && preset.name) ? preset.name : (name || 'Wiggly');
+                this.lengthFactor = (preset && preset.lengthFactor) ? preset.lengthFactor : (0.8 + Math.random() * 1.2);
+                this.legCount = (preset && preset.legCount) ? preset.legCount : ([4, 6, 8][Math.floor(Math.random() * 3)]);
+                this.wingType = (preset && preset.wingType) ? preset.wingType : (['none', 'dove', 'bat', 'ladybug'][Math.floor(Math.random() * 4)]);
+                this.pattern = (preset && preset.pattern) ? preset.pattern : (Math.random() > 0.5 ? 'polka' : 'striped');
+                this.primaryHex = (preset && preset.primaryHex) ? preset.primaryHex : ('#' + new THREE.Color().setHSL(Math.random(), 0.75, 0.65).getHexString());
+                this.patternHex = (preset && preset.patternHex) ? preset.patternHex : ('#' + new THREE.Color().setHSL(Math.random(), 0.85, 0.45).getHexString());
+                this.primaryColor = new THREE.Color(this.primaryHex);
+                this.patternColor = new THREE.Color(this.patternHex);
+                this.wiggleFactor = (preset && preset.wiggleFactor) ? preset.wiggleFactor : (0.8 + Math.random() * 0.8);
                 
                 this.group = new THREE.Group();
-                this.group.position.set((Math.random() - 0.5) * 40, 0, (Math.random() - 0.5) * 40);
+                const startX = (preset && preset.x !== undefined) ? preset.x : (Math.random() - 0.5) * 40;
+                const startZ = (preset && preset.z !== undefined) ? preset.z : (Math.random() - 0.5) * 40;
+                this.group.position.set(startX, 0, startZ);
                 this.targetPos = this.group.position.clone();
                 this.state = 'wander';
                 this.stateTimer = 0;
@@ -427,6 +557,22 @@
 
                 this.buildModel();
                 scene.add(this.group);
+            }
+
+            serialize() {
+                return {
+                    id: this.id,
+                    name: this.name,
+                    lengthFactor: this.lengthFactor,
+                    legCount: this.legCount,
+                    wingType: this.wingType,
+                    pattern: this.pattern,
+                    primaryHex: this.primaryHex,
+                    patternHex: this.patternHex,
+                    wiggleFactor: this.wiggleFactor,
+                    x: this.group.position.x,
+                    z: this.group.position.z
+                };
             }
 
             buildModel() {
@@ -835,35 +981,34 @@
         }
 
         // --- PLAYER CHARACTER (High fidelity bipedal with blue shirt, properly fitted red hat, face & arms) ---
-        function createPlayerCharacter() {
-            playerGroup = new THREE.Group();
-            playerGroup.position.set(0, 0, 10);
+        function buildAvatarMesh(tagText, badgeColor = 'rgba(37, 99, 235, 0.85)', shirtHex = 0x3b82f6) {
+            const avatar = new THREE.Group();
 
             const skinMat = new THREE.MeshStandardMaterial({ color: 0xfde047, roughness: 0.5 });
-            const shirtMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.4 });
+            const shirtMat = new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.4 });
             const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
             const hatMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.3 });
 
-            // Torso (Blue Shirt)
+            // Torso (Shirt)
             const torso = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.0, 0.45), shirtMat);
             torso.position.y = 1.2;
             torso.castShadow = true;
-            playerGroup.add(torso);
+            avatar.add(torso);
 
             // Head
             const head = new THREE.Mesh(new THREE.SphereGeometry(0.42, 16, 16), skinMat);
             head.position.y = 1.95;
             head.castShadow = true;
-            playerGroup.add(head);
+            avatar.add(head);
 
-            // Face Details (Eyes & Smile)
+            // Face Details (Eyes)
             const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
             const lEye = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), eyeMat);
             lEye.position.set(0.14, 2.0, 0.36);
-            playerGroup.add(lEye);
+            avatar.add(lEye);
             const rEye = lEye.clone();
             rEye.position.x = -0.14;
-            playerGroup.add(rEye);
+            avatar.add(rEye);
 
             // Properly Fitted Red Hat precisely positioned on top of Head
             const hatGroup = new THREE.Group();
@@ -874,32 +1019,109 @@
             const hatVisor = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.04, 0.35), hatMat);
             hatVisor.position.set(0, 0.02, 0.28);
             hatGroup.add(hatVisor);
-            playerGroup.add(hatGroup);
+            avatar.add(hatGroup);
 
             // Legs
             const lLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.15, 0.9, 8), pantsMat);
             lLeg.position.set(0.22, 0.45, 0);
-            playerGroup.add(lLeg);
+            avatar.add(lLeg);
             const rLeg = lLeg.clone();
             rLeg.position.x = -0.22;
-            playerGroup.add(rLeg);
+            avatar.add(rLeg);
 
             // Arms
             const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.12, 0.85, 8), shirtMat);
             lArm.position.set(0.58, 1.25, 0);
-            playerGroup.add(lArm);
+            avatar.add(lArm);
             const rArm = lArm.clone();
             rArm.position.x = -0.58;
-            playerGroup.add(rArm);
+            avatar.add(rArm);
 
             // Floating Gamertag above player head
-            const playerTag = createTextSprite(myGamertag, 'rgba(37, 99, 235, 0.85)');
+            const playerTag = createTextSprite(tagText, badgeColor);
             playerTag.position.set(0, 2.75, 0);
-            playerGroup.add(playerTag);
+            avatar.add(playerTag);
 
-            playerGroup.userData = { lArm, rArm, lLeg, rLeg };
+            avatar.userData = { lArm, rArm, lLeg, rLeg };
+            return avatar;
+        }
 
+        function createPlayerCharacter() {
+            playerGroup = buildAvatarMesh(myGamertag, 'rgba(37, 99, 235, 0.85)', 0x3b82f6);
+            playerGroup.position.set(0, 0, 10);
             scene.add(playerGroup);
+        }
+
+        // --- REAL-TIME MULTIPLAYER SYNC ---
+        function startMultiplayerSync() {
+            const trySubscribe = setInterval(() => {
+                if (window.mpBridge && window.mpBridge.isReady()) {
+                    clearInterval(trySubscribe);
+                    window.mpBridge.subscribeRoom(serverName, {
+                        onPlayers: (activeMap) => {
+                            // Remove disconnected players
+                            Object.keys(remotePlayers).forEach(uid => {
+                                if (!activeMap[uid]) {
+                                    scene.remove(remotePlayers[uid].group);
+                                    delete remotePlayers[uid];
+                                    showToast("A player left the meadow.", "fa-user-minus");
+                                }
+                            });
+                            // Add or update active friends
+                            Object.entries(activeMap).forEach(([uid, p]) => {
+                                if (!remotePlayers[uid]) {
+                                    const avatar = buildAvatarMesh(p.name || 'Friend', 'rgba(16, 185, 129, 0.9)', 0x10b981);
+                                    avatar.position.set(p.x || 0, 0, p.z || 10);
+                                    avatar.rotation.y = p.rotY || 0;
+                                    scene.add(avatar);
+                                    remotePlayers[uid] = {
+                                        group: avatar,
+                                        targetPos: new THREE.Vector3(p.x || 0, 0, p.z || 10),
+                                        targetRot: p.rotY || 0,
+                                        name: p.name || 'Friend',
+                                        isMoving: !!p.isMoving
+                                    };
+                                    showToast(`${p.name || 'A friend'} joined your server! 🎉`, "fa-user-plus");
+                                } else {
+                                    remotePlayers[uid].targetPos.set(p.x || 0, 0, p.z || 10);
+                                    remotePlayers[uid].targetRot = p.rotY || 0;
+                                    remotePlayers[uid].isMoving = !!p.isMoving;
+                                }
+                            });
+                        },
+                        onCats: (catList) => {
+                            catList.forEach(cData => {
+                                if (!wigglecats.some(c => c.id === cData.id)) {
+                                    const newCat = new Wigglecat(cData.name, cData);
+                                    wigglecats.push(newCat);
+                                    updateRosterUI();
+                                }
+                            });
+                        },
+                        onBuilds: (buildList) => {
+                            buildList.forEach(b => {
+                                if (!syncedBuildIds.has(b.id)) {
+                                    syncedBuildIds.add(b.id);
+                                    if (b.type === 'tree') {
+                                        createLowPolyTree(b.x, b.z);
+                                    } else if (b.type === 'house') {
+                                        createCustomHouse(b.x, b.z, b.wallColor, b.roofColor, b.scale);
+                                    }
+                                }
+                            });
+                        },
+                        onChat: (msgs) => {
+                            const myUid = window.mpBridge.getUid();
+                            msgs.forEach(m => {
+                                if (!syncedChatIds.has(m.id)) {
+                                    syncedChatIds.add(m.id);
+                                    appendChatMessage(m.sender, m.text, m.uid === myUid);
+                                }
+                            });
+                        }
+                    });
+                }
+            }, 400);
         }
 
         // --- CONTROLS & INPUT ---
@@ -949,7 +1171,11 @@
             if (currentTool === 'build_tree') {
                 if (intersects.length > 0) {
                     const pt = intersects[0].point;
-                    createLowPolyTree(pt.x, pt.z);
+                    if (window.mpBridge && window.mpBridge.isReady()) {
+                        window.mpBridge.publishBuild(serverName, { type: 'tree', x: pt.x, z: pt.z });
+                    } else {
+                        createLowPolyTree(pt.x, pt.z);
+                    }
                     showToast("Planted a new tree! 🌳", "fa-tree");
                 }
             } else if (currentTool === 'build_house') {
@@ -981,6 +1207,9 @@
             const cat = new Wigglecat(name);
             wigglecats.push(cat);
             updateRosterUI();
+            if (window.mpBridge && window.mpBridge.isReady()) {
+                window.mpBridge.publishCat(serverName, cat.serialize());
+            }
             showToast(`Successfully hatched ${cat.name}! 🐾`, "fa-cat");
         }
 
@@ -998,7 +1227,18 @@
             const wallColor = document.getElementById('house-wall-color').value;
             const roofColor = document.getElementById('house-roof-color').value;
             const scale = parseFloat(document.getElementById('house-scale-select').value);
-            createCustomHouse(pendingHousePos.x, pendingHousePos.z, wallColor, roofColor, scale);
+            if (window.mpBridge && window.mpBridge.isReady()) {
+                window.mpBridge.publishBuild(serverName, {
+                    type: 'house',
+                    x: pendingHousePos.x,
+                    z: pendingHousePos.z,
+                    wallColor,
+                    roofColor,
+                    scale
+                });
+            } else {
+                createCustomHouse(pendingHousePos.x, pendingHousePos.z, wallColor, roofColor, scale);
+            }
         }
 
         function openInspectModal(cat) {
@@ -1066,6 +1306,7 @@
             const delta = clock.getDelta();
 
             // Player Movement
+            let isPlayerMoving = false;
             if (playerGroup) {
                 const moveSpeed = 7.0 * delta;
                 let moved = false;
@@ -1078,6 +1319,7 @@
                 if (keys.a) { moveDir.sub(right); moved = true; }
                 if (keys.d) { moveDir.add(right); moved = true; }
 
+                isPlayerMoving = moved;
                 if (moved) {
                     moveDir.y = 0;
                     moveDir.normalize();
@@ -1101,7 +1343,42 @@
                     }
                 }
                 playerGroup.position.y = 0;
+
+                // Broadcast player position to multiplayer room ~10 times per second
+                const nowMs = performance.now();
+                if (window.mpBridge && window.mpBridge.isReady() && (nowMs - lastSyncTime > 100)) {
+                    lastSyncTime = nowMs;
+                    window.mpBridge.syncPlayer(serverName, {
+                        name: myGamertag,
+                        x: playerGroup.position.x,
+                        z: playerGroup.position.z,
+                        rotY: playerGroup.rotation.y,
+                        isMoving: isPlayerMoving
+                    });
+                }
             }
+
+            // Smoothly interpolate & animate remote multiplayer friends
+            const walkTime = clock.getElapsedTime() * 14;
+            Object.values(remotePlayers).forEach(rp => {
+                rp.group.position.lerp(rp.targetPos, Math.min(1, delta * 10));
+                let diff = rp.targetRot - rp.group.rotation.y;
+                while (diff < -Math.PI) diff += Math.PI * 2;
+                while (diff > Math.PI) diff -= Math.PI * 2;
+                rp.group.rotation.y += diff * Math.min(1, delta * 10);
+
+                if (rp.isMoving && rp.group.userData.lArm) {
+                    rp.group.userData.lArm.rotation.x = Math.sin(walkTime) * 0.5;
+                    rp.group.userData.rArm.rotation.x = -Math.sin(walkTime) * 0.5;
+                    rp.group.userData.lLeg.rotation.x = -Math.sin(walkTime) * 0.5;
+                    rp.group.userData.rLeg.rotation.x = Math.sin(walkTime) * 0.5;
+                } else if (rp.group.userData.lArm) {
+                    rp.group.userData.lArm.rotation.x = 0;
+                    rp.group.userData.rArm.rotation.x = 0;
+                    rp.group.userData.lLeg.rotation.x = 0;
+                    rp.group.userData.rLeg.rotation.x = 0;
+                }
+            });
 
             // Update Wigglecats
             wigglecats.forEach(cat => cat.update(delta));
@@ -1127,5 +1404,5 @@
 </body>
 </html>
 apps-fileview.texmex_20261130.08_p2
-wigglecats.html
-Displaying wigglecats.html.
+wigglecats (1).html
+Displaying wigglecats (1).html.
