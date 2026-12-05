@@ -187,7 +187,7 @@ wss.on('connection', (ws) => {
             broadcast(room, { type: 'cats', cats: Array.from(room.cats.values()) });
         } else if (msg.type === 'publish_build' && msg.build) {
             const b = msg.build;
-            if (b.type !== 'tree' && b.type !== 'house') return;
+            if (b.type !== 'tree' && b.type !== 'house' && b.type !== 'piece') return;
             const entry = {
                 id: 'b_' + crypto.randomUUID().slice(0, 12),
                 type: b.type,
@@ -198,6 +198,12 @@ wss.on('connection', (ws) => {
                 entry.wallColor = String(b.wallColor || '#cbd5e1').slice(0, 20);
                 entry.roofColor = String(b.roofColor || '#e11d48').slice(0, 20);
                 entry.scale = Math.max(0.5, Math.min(3, Number(b.scale) || 1));
+            } else if (b.type === 'piece') {
+                const allowedPieces = ['tile', 'wall', 'window', 'roof'];
+                if (!allowedPieces.includes(b.pieceType)) return;
+                entry.pieceType = b.pieceType;
+                entry.rotIndex = ((parseInt(b.rotIndex, 10) || 0) % 4 + 4) % 4;
+                entry.colorHex = String(b.colorHex || '#e2e8f0').slice(0, 20);
             }
             room.builds.push(entry);
             broadcast(room, { type: 'builds', builds: room.builds });

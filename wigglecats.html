@@ -62,7 +62,7 @@
         <div class="flex justify-between items-start w-full pointer-events-auto">
             <!-- Server & Status -->
             <div class="dark-glass px-4 py-2 rounded-2xl shadow-lg text-white flex items-center space-x-3">
-                <span class="w-3 h-3 bg-emerald-400 rounded-full animate-pulse"></span>
+                <span id="mp-status-dot" class="w-3 h-3 bg-amber-400 rounded-full animate-pulse" title="Connecting..."></span>
                 <div>
                     <div id="hud-server-name" class="text-xs font-bold text-slate-300">Server: Default</div>
                     <div id="hud-player-name" class="text-sm font-extrabold text-pink-400">Player</div>
@@ -209,209 +209,150 @@
         <span id="toast-text">Notification</span>
     </div>
 
-    <!-- FIREBASE CLOUD MULTIPLAYER SYNC -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    <!-- LOCAL / LAN / TAILSCALE WEBSOCKET MULTIPLAYER SYNC -->
+    <script>
+        (function () {
+            let ws = null;
+            let myUid = null;
+            let isConnected = false;
+            let activeRoom = null;
+            let activeName = null;
+            let activeCallbacks = null;
+            let reconnectTimer = null;
 
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'wigglecats-mp';
-        let db = null;
-        let auth = null;
-        let currentUser = null;
-        let cloudReady = false;
+            function setStatusIndicator(state) {
+                const dot = document.getElementById('mp-status-dot');
+                if (!dot) return;
+                dot.classList.remove('bg-emerald-400', 'bg-amber-400', 'bg-slate-400', 'animate-pulse');
+                if (state === 'connected') {
+                    dot.classList.add('bg-emerald-400', 'animate-pulse');
+                    dot.title = 'Connected to multiplayer server';
+                } else if (state === 'connecting') {
+                    dot.classList.add('bg-amber-400', 'animate-pulse');
+                    dot.title = 'Connecting to multiplayer server...';
+                } else {
+                    dot.classList.add('bg-slate-400');
+                    dot.title = 'Offline / local mode';
+                }
+            }
 
-        // Unique session ID per browser tab/window so even two tabs on the same browser or shared link get separate avatars
-        const sessionUid = 'usr_' + Math.random().toString(36).substr(2, 10) + '_' + Date.now().toString(36);
+            function sendJson(obj) {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify(obj));
+                    return true;
+                }
+                return false;
+            }
 
-        // BroadcastChannel fallback for instant same-browser multi-tab testing
-        let bc = null;
-        const localPlayers = {};
-        const localCats = new Map();
-        const localBuilds = [];
-        const localChat = [];
-        let activeCallbacks = null;
-        let activeServerId = null;
+            function emitPlayers(playersMap) {
+                if (!activeCallbacks || !activeCallbacks.onPlayers) return;
+                const others = {};
+                Object.entries(playersMap || {}).forEach(([uid, p]) => {
+                    if (uid !== myUid) others[uid] = p;
+                });
+                activeCallbacks.onPlayers(others);
+            }
 
-        function initBroadcastFallback(serverId) {
-            if (bc) bc.close();
-            try {
-                bc = new BroadcastChannel(`wigglecats_room_${serverId}`);
-                bc.onmessage = (ev) => {
-                    const msg = ev.data;
-                    if (!msg || msg.uid === sessionUid) return;
-                    if (msg.type === 'player') {
-                        localPlayers[msg.uid] = { ...msg.data, uid: msg.uid, lastSeen: Date.now() };
-                        if (activeCallbacks) activeCallbacks.onPlayers(getPrunedLocalPlayers());
-                    } else if (msg.type === 'cat') {
-                        if (!localCats.has(msg.data.id)) {
-                            localCats.set(msg.data.id, msg.data);
-                            if (activeCallbacks) activeCallbacks.onCats(Array.from(localCats.values()));
+            function connectWebSocket() {
+                if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+                    setStatusIndicator('offline');
+                    return;
+                }
+                if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+                    return;
+                }
+                setStatusIndicator('connecting');
+                const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+                const wsUrl = `${proto}//${location.host}/ws`;
+
+                try {
+                    ws = new WebSocket(wsUrl);
+                } catch (err) {
+                    setStatusIndicator('offline');
+                    return;
+                }
+
+                ws.onopen = () => {
+                    clearTimeout(reconnectTimer);
+                };
+
+                ws.onmessage = (event) => {
+                    let msg;
+                    try {
+                        msg = JSON.parse(event.data);
+                    } catch {
+                        return;
+                    }
+
+                    if (msg.type === 'welcome') {
+                        myUid = msg.uid;
+                        isConnected = true;
+                        setStatusIndicator('connected');
+                        if (activeRoom) {
+                            sendJson({ type: 'join', room: activeRoom, name: activeName || 'Player' });
                         }
-                    } else if (msg.type === 'build') {
-                        localBuilds.push(msg.data);
-                        if (activeCallbacks) activeCallbacks.onBuilds(localBuilds);
+                    } else if (msg.type === 'room_state') {
+                        emitPlayers(msg.players);
+                        if (activeCallbacks && activeCallbacks.onCats) activeCallbacks.onCats(msg.cats || []);
+                        if (activeCallbacks && activeCallbacks.onBuilds) activeCallbacks.onBuilds(msg.builds || []);
+                        if (activeCallbacks && activeCallbacks.onChat) activeCallbacks.onChat(msg.chat || []);
+                    } else if (msg.type === 'players') {
+                        emitPlayers(msg.players);
+                    } else if (msg.type === 'cats') {
+                        if (activeCallbacks && activeCallbacks.onCats) activeCallbacks.onCats(msg.cats || []);
+                    } else if (msg.type === 'builds') {
+                        if (activeCallbacks && activeCallbacks.onBuilds) activeCallbacks.onBuilds(msg.builds || []);
                     } else if (msg.type === 'chat') {
-                        localChat.push(msg.data);
-                        if (activeCallbacks) activeCallbacks.onChat(localChat);
-                    } else if (msg.type === 'sync_request') {
-                        // Share existing cats/builds with newly joined tab
-                        if (bc) {
-                            localCats.forEach(c => bc.postMessage({ type: 'cat', uid: sessionUid, data: c }));
-                            localBuilds.forEach(b => bc.postMessage({ type: 'build', uid: sessionUid, data: b }));
-                        }
+                        if (activeCallbacks && activeCallbacks.onChat) activeCallbacks.onChat(msg.messages || []);
                     }
                 };
-                bc.postMessage({ type: 'sync_request', uid: sessionUid });
-            } catch (e) {}
-        }
 
-        function getPrunedLocalPlayers() {
-            const now = Date.now();
-            const res = {};
-            Object.entries(localPlayers).forEach(([k, v]) => {
-                if (now - v.lastSeen < 10000) res[k] = v;
-            });
-            return res;
-        }
-
-        async function initCloud() {
-            if (typeof __firebase_config === 'undefined') return;
-            try {
-                const firebaseConfig = JSON.parse(__firebase_config);
-                const app = initializeApp(firebaseConfig);
-                auth = getAuth(app);
-                db = getFirestore(app);
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
-                } else {
-                    await signInAnonymously(auth);
-                }
-                currentUser = auth.currentUser;
-                cloudReady = !!(db && currentUser);
-            } catch (err) {
-                console.warn("Cloud fallback active:", err);
-            }
-        }
-        initCloud();
-
-        // Expose unified multiplayer bridge to game engine
-        window.mpBridge = {
-            isReady: () => true,
-            isCloudConnected: () => cloudReady,
-            getUid: () => sessionUid,
-
-            // Sync player position & rotation using unique per-tab sessionUid
-            syncPlayer: async (serverId, data) => {
-                const payload = { ...data, uid: sessionUid, lastSeen: Date.now() };
-                if (bc) bc.postMessage({ type: 'player', uid: sessionUid, data: payload });
-                if (cloudReady) {
-                    try {
-                        const ref = doc(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_players`, sessionUid);
-                        await setDoc(ref, payload, { merge: true });
-                    } catch (e) {}
-                }
-            },
-
-            // Sync newly hatched Wigglecat
-            publishCat: async (serverId, catData) => {
-                localCats.set(catData.id, catData);
-                if (bc) bc.postMessage({ type: 'cat', uid: sessionUid, data: catData });
-                if (cloudReady) {
-                    try {
-                        const ref = doc(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_cats`, catData.id);
-                        await setDoc(ref, catData);
-                    } catch (e) {}
-                }
-            },
-
-            // Sync planted tree or built house
-            publishBuild: async (serverId, buildData) => {
-                const bWithId = { id: 'bld_' + Math.random().toString(36).substr(2, 9), ...buildData };
-                localBuilds.push(bWithId);
-                if (bc) bc.postMessage({ type: 'build', uid: sessionUid, data: bWithId });
-                if (cloudReady) {
-                    try {
-                        const col = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_builds`);
-                        await addDoc(col, bWithId);
-                    } catch (e) {}
-                }
-            },
-
-            // Send live chat message
-            publishChat: async (serverId, sender, text) => {
-                const msgObj = { id: 'msg_' + Math.random().toString(36).substr(2, 9), sender, text, uid: sessionUid, ts: Date.now() };
-                localChat.push(msgObj);
-                if (activeCallbacks) activeCallbacks.onChat(localChat);
-                if (bc) bc.postMessage({ type: 'chat', uid: sessionUid, data: msgObj });
-                if (cloudReady) {
-                    try {
-                        const col = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_chat`);
-                        await addDoc(col, msgObj);
-                    } catch (e) {}
-                }
-            },
-
-            // Subscribe to all room updates (supports both Cloud and Cross-Tab)
-            subscribeRoom: (serverId, callbacks) => {
-                activeServerId = serverId;
-                activeCallbacks = callbacks;
-                initBroadcastFallback(serverId);
-
-                const attachCloudListeners = () => {
-                    if (!cloudReady) return false;
-                    // 1. Players listener
-                    const playersCol = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_players`);
-                    onSnapshot(playersCol, (snap) => {
-                        const now = Date.now();
-                        const active = getPrunedLocalPlayers();
-                        snap.forEach(d => {
-                            const p = d.data();
-                            if (p.uid !== sessionUid && (now - (p.lastSeen || 0) < 25000)) {
-                                active[p.uid] = p;
-                            }
-                        });
-                        callbacks.onPlayers(active);
-                    }, err => console.error(err));
-
-                    // 2. Shared Wigglecats listener
-                    const catsCol = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_cats`);
-                    onSnapshot(catsCol, (snap) => {
-                        const list = [];
-                        snap.forEach(d => {
-                            const c = d.data();
-                            localCats.set(c.id, c);
-                            list.push(c);
-                        });
-                        callbacks.onCats(list);
-                    }, err => console.error(err));
-
-                    // 3. Shared Builds (Trees & Houses) listener
-                    const buildsCol = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_builds`);
-                    onSnapshot(buildsCol, (snap) => {
-                        const list = [];
-                        snap.forEach(d => list.push({ id: d.id, ...d.data() }));
-                        callbacks.onBuilds(list);
-                    }, err => console.error(err));
-
-                    // 4. Shared Chat listener
-                    const chatCol = collection(db, 'artifacts', appId, 'public', 'data', `srv_${serverId}_chat`);
-                    onSnapshot(chatCol, (snap) => {
-                        const msgs = [];
-                        snap.forEach(d => msgs.push({ id: d.id, ...d.data() }));
-                        msgs.sort((a, b) => (a.ts || 0) - (b.ts || 0));
-                        callbacks.onChat(msgs);
-                    }, err => console.error(err));
-                    return true;
+                ws.onclose = () => {
+                    isConnected = false;
+                    setStatusIndicator('connecting');
+                    clearTimeout(reconnectTimer);
+                    reconnectTimer = setTimeout(connectWebSocket, 2000);
                 };
 
-                if (!attachCloudListeners()) {
-                    const waitCloud = setInterval(() => {
-                        if (attachCloudListeners()) clearInterval(waitCloud);
-                    }, 500);
-                }
+                ws.onerror = () => {
+                    setStatusIndicator('offline');
+                };
             }
-        };
+
+            connectWebSocket();
+
+            window.mpBridge = {
+                isReady: () => !!(isConnected && myUid && ws && ws.readyState === WebSocket.OPEN),
+                getUid: () => myUid,
+
+                syncPlayer: (serverId, data) => {
+                    sendJson({ type: 'player_sync', room: serverId, data });
+                },
+
+                publishCat: (serverId, catData) => {
+                    sendJson({ type: 'publish_cat', room: serverId, cat: catData });
+                },
+
+                publishBuild: (serverId, buildData) => {
+                    sendJson({ type: 'publish_build', room: serverId, build: buildData });
+                },
+
+                publishChat: (serverId, sender, text) => {
+                    sendJson({ type: 'publish_chat', room: serverId, sender, text });
+                },
+
+                subscribeRoom: (serverId, callbacks, playerName) => {
+                    activeRoom = serverId;
+                    activeCallbacks = callbacks;
+                    activeName = playerName || activeName || 'Player';
+                    if (window.mpBridge.isReady()) {
+                        sendJson({ type: 'join', room: activeRoom, name: activeName });
+                    } else {
+                        connectWebSocket();
+                    }
+                }
+            };
+        })();
     </script>
 
     <!-- GAME ENGINE & MULTIPLAYER SCRIPT -->
@@ -435,6 +376,7 @@
         let syncedBuildIds = new Set();
         let syncedChatIds = new Set();
         let lastSyncTime = 0;
+        let lastSentState = null;
 
         // Three.js Core
         let scene, camera, renderer, clock;
@@ -524,6 +466,11 @@
         function toggleChatDrawer() {
             const drawer = document.getElementById('chat-drawer');
             drawer.classList.toggle('hidden');
+            if (!drawer.classList.contains('hidden')) {
+                const badge = document.getElementById('chat-badge');
+                badge.innerText = '0';
+                badge.classList.add('hidden');
+            }
         }
         function openHatchModal() { document.getElementById('hatch-modal').classList.remove('hidden'); }
         function closeHatchModal() { document.getElementById('hatch-modal').classList.add('hidden'); }
@@ -589,8 +536,35 @@
             }
         }
 
+        function sendChatMessage() {
+            const input = document.getElementById('chat-input');
+            const msg = input.value.trim();
+            if (!msg) return;
+            if (window.mpBridge && window.mpBridge.isReady()) {
+                window.mpBridge.publishChat(serverName, myGamertag, msg);
+            } else {
+                appendChatMessage(myGamertag, msg, true);
+            }
+            input.value = '';
+        }
+
+        function appendChatMessage(sender, text, isMe = false) {
+            const box = document.getElementById('chat-messages');
+            const div = document.createElement('div');
+            div.className = `p-2 rounded-xl ${isMe ? 'bg-indigo-600/30 text-white ml-4' : 'bg-slate-800 text-slate-200 mr-4'}`;
+            div.innerHTML = `<span class="font-extrabold ${isMe ? 'text-pink-400' : 'text-cyan-400'}">${escapeHtml(sender)}:</span> ${escapeHtml(text)}`;
+            box.appendChild(div);
+            box.scrollTop = box.scrollHeight;
+            if (document.getElementById('chat-drawer').classList.contains('hidden')) {
+                const badge = document.getElementById('chat-badge');
+                badge.classList.remove('hidden');
+                const count = parseInt(badge.innerText || '0', 10) + 1;
+                badge.innerText = count;
+            }
+        }
+
         function escapeHtml(str) {
-            return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+            return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         }
 
         // --- CREATOR HELPER FOR TEXT SPRITES (GAMERTAGS) ---
@@ -1052,9 +1026,25 @@
             window.addEventListener('keyup', (e) => handleKey(e, false));
             window.addEventListener('mousedown', onCanvasMouseDown);
             window.addEventListener('mousemove', onCanvasHover);
+            renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
             gameActive = true;
             animate();
+        }
+
+        // Deterministic PRNG so every player in the same room sees the same initial trees
+        function createSeededRandom(seedStr) {
+            let h = 2166136261 >>> 0;
+            for (let i = 0; i < seedStr.length; i++) {
+                h ^= seedStr.charCodeAt(i);
+                h = Math.imul(h, 16777619);
+            }
+            return function () {
+                h += 0x6D2B79F5;
+                let t = Math.imul(h ^ (h >>> 15), 1 | h);
+                t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
         }
 
         // --- TERRAIN & RIVER ---
@@ -1074,9 +1064,10 @@
             river.receiveShadow = true;
             scene.add(river);
 
+            const rand = createSeededRandom(serverName || 'default-meadow');
             for (let i = 0; i < 25; i++) {
-                const x = (Math.random() - 0.5) * 180;
-                const z = (Math.random() - 0.5) * 180;
+                const x = (rand() - 0.5) * 180;
+                const z = (rand() - 0.5) * 180;
                 if (Math.abs(x) > 8) createLowPolyTree(x, z);
             }
         }
@@ -1298,78 +1289,75 @@
 
         // --- REAL-TIME MULTIPLAYER SYNC ---
         function startMultiplayerSync() {
-            const trySubscribe = setInterval(() => {
-                if (window.mpBridge && window.mpBridge.isReady()) {
-                    clearInterval(trySubscribe);
-                    window.mpBridge.subscribeRoom(serverName, {
-                        onPlayers: (activeMap) => {
-                            // Update online counter
-                            const countEl = document.getElementById('stat-player-count');
-                            if (countEl) countEl.innerText = 1 + Object.keys(activeMap).length;
+            if (!window.mpBridge) return;
+            window.mpBridge.subscribeRoom(serverName, {
+                onPlayers: (activeMap) => {
+                    // Update online counter
+                    const countEl = document.getElementById('stat-player-count');
+                    if (countEl) countEl.innerText = 1 + Object.keys(activeMap).length;
 
-                            // Remove disconnected players
-                            Object.keys(remotePlayers).forEach(uid => {
-                                if (!activeMap[uid]) {
-                                    scene.remove(remotePlayers[uid].group);
-                                    delete remotePlayers[uid];
-                                    showToast("A player left the meadow.", "fa-user-minus");
-                                }
-                            });
-                            // Add or update active friends
-                            Object.entries(activeMap).forEach(([uid, p]) => {
-                                if (!remotePlayers[uid]) {
-                                    const avatar = buildAvatarMesh(p.name || 'Friend', 'rgba(16, 185, 129, 0.9)', 0x10b981);
-                                    avatar.position.set(p.x || 0, 0, p.z || 10);
-                                    avatar.rotation.y = p.rotY || 0;
-                                    scene.add(avatar);
-                                    remotePlayers[uid] = {
-                                        group: avatar,
-                                        targetPos: new THREE.Vector3(p.x || 0, 0, p.z || 10),
-                                        targetRot: p.rotY || 0,
-                                        name: p.name || 'Friend',
-                                        isMoving: !!p.isMoving
-                                    };
-                                    showToast(`${p.name || 'A friend'} joined your server! 🎉`, "fa-user-plus");
-                                } else {
-                                    remotePlayers[uid].targetPos.set(p.x || 0, 0, p.z || 10);
-                                    remotePlayers[uid].targetRot = p.rotY || 0;
-                                    remotePlayers[uid].isMoving = !!p.isMoving;
-                                }
-                            });
-                        },
-                        onCats: (catList) => {
-                            catList.forEach(cData => {
-                                if (!wigglecats.some(c => c.id === cData.id)) {
-                                    const newCat = new Wigglecat(cData.name, cData);
-                                    wigglecats.push(newCat);
-                                    updateRosterUI();
-                                }
-                            });
-                        },
-                        onBuilds: (buildList) => {
-                            buildList.forEach(b => {
-                                if (!syncedBuildIds.has(b.id)) {
-                                    syncedBuildIds.add(b.id);
-                                    if (b.type === 'tree') {
-                                        createLowPolyTree(b.x, b.z);
-                                    } else if (b.type === 'piece') {
-                                        createModularPiece(b.pieceType, b.x, b.z, b.rotIndex, b.colorHex);
-                                    }
-                                }
-                            });
-                        },
-                        onChat: (msgs) => {
-                            const myUid = window.mpBridge.getUid();
-                            msgs.forEach(m => {
-                                if (!syncedChatIds.has(m.id)) {
-                                    syncedChatIds.add(m.id);
-                                    appendChatMessage(m.sender, m.text, m.uid === myUid);
-                                }
-                            });
+                    // Remove disconnected players
+                    Object.keys(remotePlayers).forEach(uid => {
+                        if (!activeMap[uid]) {
+                            const leftName = remotePlayers[uid].name || 'A player';
+                            scene.remove(remotePlayers[uid].group);
+                            delete remotePlayers[uid];
+                            showToast(`${leftName} left the meadow.`, "fa-user-minus");
+                        }
+                    });
+                    // Add or update active friends
+                    Object.entries(activeMap).forEach(([uid, p]) => {
+                        if (!remotePlayers[uid]) {
+                            const avatar = buildAvatarMesh(p.name || 'Friend', 'rgba(16, 185, 129, 0.9)', 0x10b981);
+                            avatar.position.set(p.x || 0, 0, p.z || 10);
+                            avatar.rotation.y = p.rotY || 0;
+                            scene.add(avatar);
+                            remotePlayers[uid] = {
+                                group: avatar,
+                                targetPos: new THREE.Vector3(p.x || 0, 0, p.z || 10),
+                                targetRot: p.rotY || 0,
+                                name: p.name || 'Friend',
+                                isMoving: !!p.isMoving
+                            };
+                            showToast(`${p.name || 'A friend'} joined your server! 🎉`, "fa-user-plus");
+                        } else {
+                            remotePlayers[uid].targetPos.set(p.x || 0, 0, p.z || 10);
+                            remotePlayers[uid].targetRot = p.rotY || 0;
+                            remotePlayers[uid].isMoving = !!p.isMoving;
+                        }
+                    });
+                },
+                onCats: (catList) => {
+                    catList.forEach(cData => {
+                        if (!wigglecats.some(c => c.id === cData.id)) {
+                            const newCat = new Wigglecat(cData.name, cData);
+                            wigglecats.push(newCat);
+                            updateRosterUI();
+                        }
+                    });
+                },
+                onBuilds: (buildList) => {
+                    buildList.forEach(b => {
+                        if (!syncedBuildIds.has(b.id)) {
+                            syncedBuildIds.add(b.id);
+                            if (b.type === 'tree') {
+                                createLowPolyTree(b.x, b.z);
+                            } else if (b.type === 'piece') {
+                                createModularPiece(b.pieceType, b.x, b.z, b.rotIndex, b.colorHex);
+                            }
+                        }
+                    });
+                },
+                onChat: (msgs) => {
+                    const myUid = window.mpBridge.getUid();
+                    msgs.forEach(m => {
+                        if (!syncedChatIds.has(m.id)) {
+                            syncedChatIds.add(m.id);
+                            appendChatMessage(m.sender, m.text, m.uid === myUid);
                         }
                     });
                 }
-            }, 400);
+            }, myGamertag);
         }
 
         // --- CONTROLS & INPUT ---
@@ -1551,7 +1539,7 @@
                 item.innerHTML = `
                     <div class="flex items-center space-x-2">
                         <i class="fa-solid fa-cat text-pink-400"></i>
-                        <span class="font-bold text-xs">${c.name}</span>
+                        <span class="font-bold text-xs">${escapeHtml(c.name)}</span>
                     </div>
                     <span class="text-[10px] text-slate-400 uppercase">${c.wingType}</span>
                 `;
@@ -1606,17 +1594,31 @@
                 }
                 playerGroup.position.y = 0;
 
-                // Broadcast player position to multiplayer room ~10 times per second
+                // Broadcast player position when moving/changed (~16Hz) or heartbeat every 3s
                 const nowMs = performance.now();
-                if (window.mpBridge && window.mpBridge.isReady() && (nowMs - lastSyncTime > 100)) {
-                    lastSyncTime = nowMs;
-                    window.mpBridge.syncPlayer(serverName, {
-                        name: myGamertag,
-                        x: playerGroup.position.x,
-                        z: playerGroup.position.z,
-                        rotY: playerGroup.rotation.y,
+                if (window.mpBridge && window.mpBridge.isReady()) {
+                    const cur = {
+                        x: Math.round(playerGroup.position.x * 100) / 100,
+                        z: Math.round(playerGroup.position.z * 100) / 100,
+                        rotY: Math.round(playerGroup.rotation.y * 100) / 100,
                         isMoving: isPlayerMoving
-                    });
+                    };
+                    const changed = !lastSentState ||
+                        cur.x !== lastSentState.x ||
+                        cur.z !== lastSentState.z ||
+                        cur.rotY !== lastSentState.rotY ||
+                        cur.isMoving !== lastSentState.isMoving;
+                    if ((changed && nowMs - lastSyncTime > 60) || (nowMs - lastSyncTime > 3000)) {
+                        lastSyncTime = nowMs;
+                        lastSentState = cur;
+                        window.mpBridge.syncPlayer(serverName, {
+                            name: myGamertag,
+                            x: playerGroup.position.x,
+                            z: playerGroup.position.z,
+                            rotY: playerGroup.rotation.y,
+                            isMoving: isPlayerMoving
+                        });
+                    }
                 }
             }
 
@@ -1665,6 +1667,4 @@
     </script>
 </body>
 </html>
-apps-fileview.texmex_20261130.08_p2
-wigglecats (2).html
-Displaying wigglecats (2).html.
+
