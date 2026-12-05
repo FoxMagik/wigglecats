@@ -1,0 +1,1131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Wigglecats 3D Sandbox & Multiplayer</title>
+    <!-- Tailwind CSS for modern UI styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- FontAwesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Three.js for 3D graphics -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Inter', sans-serif; user-select: none; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        .glass-panel { background: rgba(255, 255, 255, 0.9); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.4); }
+        .dark-glass { background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.1); }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: rgba(0,0,0,0.05); }
+        ::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.2); border-radius: 4px; }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-800">
+
+    <!-- JOIN SCREEN -->
+    <div id="join-screen" class="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-900">
+        <div class="glass-panel p-8 rounded-3xl shadow-2xl max-w-md w-full mx-4 text-center transform transition-all">
+            <div class="inline-flex items-center justify-center w-20 h-20 bg-pink-500 rounded-3xl shadow-lg mb-4 text-white text-3xl animate-bounce">
+                <i class="fa-solid fa-cat"></i>
+            </div>
+            <h1 class="text-3xl font-black text-slate-900 tracking-tight mb-2">WIGGLECATS</h1>
+            <p class="text-slate-600 text-sm mb-6">Enter the 3D multiplayer meadow, hatch wacky creatures, build custom houses, and save your favorite servers!</p>
+            
+            <div class="space-y-4 text-left">
+                <div>
+                    <label class="block text-xs font-bold uppercase text-slate-700 mb-1">Your Gamertag</label>
+                    <input type="text" id="input-gamertag" placeholder="e.g. CatWiggler99" class="w-full px-4 py-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-pink-500 focus:outline-none bg-white text-slate-800 font-medium text-sm" value="WiggleMaster">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold uppercase text-slate-700 mb-1">Server Room Name</label>
+                    <input type="text" id="input-server" placeholder="e.g. meadow-party" class="w-full px-4 py-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-pink-500 focus:outline-none bg-white text-slate-800 font-medium text-sm" value="default-meadow">
+                </div>
+
+                <!-- Saved Servers Quick Bookmarks -->
+                <div id="saved-servers-section" class="hidden">
+                    <label class="block text-xs font-bold uppercase text-slate-700 mb-1">Saved Servers</label>
+                    <div id="saved-servers-list" class="flex flex-wrap gap-1 mb-2"></div>
+                </div>
+
+                <button onclick="joinServer()" class="w-full py-4 bg-gradient-to-r from-pink-500 to-purple-600 text-white font-bold rounded-xl shadow-lg hover:opacity-95 transform active:scale-95 transition-all text-base flex items-center justify-center space-x-2">
+                    <i class="fa-solid fa-gamepad"></i>
+                    <span>Enter Meadow</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MAIN GAME HUD -->
+    <div id="game-ui" class="hidden absolute inset-0 pointer-events-none flex flex-col justify-between p-4 z-10">
+        
+        <!-- TOP BAR -->
+        <div class="flex justify-between items-start w-full pointer-events-auto">
+            <!-- Server & Status -->
+            <div class="dark-glass px-4 py-2 rounded-2xl shadow-lg text-white flex items-center space-x-3">
+                <span class="w-3 h-3 bg-emerald-400 rounded-full animate-pulse"></span>
+                <div>
+                    <div id="hud-server-name" class="text-xs font-bold text-slate-300">Server: Default</div>
+                    <div id="hud-player-name" class="text-sm font-extrabold text-pink-400">Player</div>
+                </div>
+            </div>
+
+            <!-- Top Center Tools / Info -->
+            <div class="dark-glass px-4 py-2 rounded-2xl shadow-lg text-white text-xs font-medium flex items-center space-x-4">
+                <div><i class="fa-solid fa-cat text-pink-400 mr-1"></i> <span id="stat-cat-count">0</span> Wigglecats</div>
+                <div><i class="fa-solid fa-tree text-emerald-400 mr-1"></i> <span id="stat-tree-count">0</span> Trees</div>
+                <div><i class="fa-solid fa-bookmark text-amber-400 mr-1 cursor-pointer hover:underline" onclick="saveCurrentServerBookmark()" title="Bookmark Server"></i> <span id="server-bookmarked-status" class="text-[10px] text-slate-400">Saved</span></div>
+            </div>
+
+            <!-- Top Right Action Controls -->
+            <div class="flex items-center space-x-2">
+                <button onclick="toggleChatDrawer()" class="dark-glass hover:bg-slate-800 text-white p-3 rounded-2xl shadow-lg relative flex items-center justify-center text-xs font-bold transition-all pointer-events-auto">
+                    <i class="fa-solid fa-comments text-cyan-400 text-base"></i>
+                    <span id="chat-badge" class="absolute -top-1 -right-1 bg-pink-500 text-white text-[10px] w-5 h-5 rounded-full flex items-center justify-center hidden">0</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- FLOATING CHAT DRAWER -->
+        <div id="chat-drawer" class="hidden absolute top-16 right-4 w-80 dark-glass rounded-2xl shadow-2xl flex flex-col h-96 pointer-events-auto overflow-hidden z-20 border border-slate-700">
+            <div class="bg-slate-800 px-4 py-3 border-b border-slate-700 flex justify-between items-center">
+                <span class="text-xs font-bold text-white uppercase tracking-wider flex items-center"><i class="fa-solid fa-comments text-cyan-400 mr-2"></i> Server Chat</span>
+                <button onclick="toggleChatDrawer()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div id="chat-messages" class="flex-1 p-3 overflow-y-auto space-y-2 text-xs text-slate-200">
+                <div class="text-slate-400 italic">Welcome to the server chat! Say hello to other players.</div>
+            </div>
+            <div class="p-2 border-t border-slate-700 bg-slate-800/80 flex space-x-2">
+                <input type="text" id="chat-input" placeholder="Type message..." class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-cyan-500" onkeydown="if(event.key==='Enter') sendChatMessage()">
+                <button onclick="sendChatMessage()" class="bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all">Send</button>
+            </div>
+        </div>
+
+        <!-- BOTTOM TOOLBAR & ROSTER -->
+        <div class="flex flex-col md:flex-row justify-between items-end gap-3 pointer-events-none w-full">
+            
+            <!-- Left Action Toolbar -->
+            <div class="dark-glass p-2 rounded-2xl shadow-xl flex items-center space-x-2 pointer-events-auto">
+                <button onclick="openHatchModal()" class="bg-gradient-to-r from-pink-500 to-purple-600 hover:opacity-95 text-white px-3 py-2 rounded-xl text-xs font-bold shadow flex items-center space-x-1.5 transition-all">
+                    <i class="fa-solid fa-egg"></i>
+                    <span>Hatch Cat</span>
+                </button>
+                <button onclick="callWigglecats()" class="bg-slate-700 hover:bg-slate-600 text-white px-3 py-2 rounded-xl text-xs font-bold shadow flex items-center space-x-1.5 transition-all">
+                    <i class="fa-solid fa-bullhorn text-amber-400"></i>
+                    <span>Call Cats</span>
+                </button>
+                <div class="h-6 w-px bg-slate-700 mx-1"></div>
+                <button onclick="setTool('interact')" id="tool-interact" class="bg-slate-700 hover:bg-slate-600 text-white p-2.5 rounded-xl text-xs font-bold shadow transition-all flex items-center space-x-1">
+                    <i class="fa-solid fa-hand text-pink-400"></i>
+                    <span class="hidden sm:inline">Interact</span>
+                </button>
+                <button onclick="setTool('build_tree')" id="tool-tree" class="bg-slate-700 hover:bg-slate-600 text-white p-2.5 rounded-xl text-xs font-bold shadow transition-all flex items-center space-x-1">
+                    <i class="fa-solid fa-tree text-emerald-400"></i>
+                    <span class="hidden sm:inline">Plant Tree</span>
+                </button>
+                <button onclick="setTool('build_house')" id="tool-house" class="bg-slate-700 hover:bg-slate-600 text-white p-2.5 rounded-xl text-xs font-bold shadow transition-all flex items-center space-x-1">
+                    <i class="fa-solid fa-house text-cyan-400"></i>
+                    <span class="hidden sm:inline">Build House</span>
+                </button>
+            </div>
+
+            <!-- Right: Server Wigglecat Roster (Mini Drawer) -->
+            <div class="dark-glass p-3 rounded-2xl shadow-xl w-full md:w-72 pointer-events-auto flex flex-col max-h-44">
+                <div class="flex justify-between items-center mb-2">
+                    <span class="text-xs font-extrabold text-white uppercase tracking-wider flex items-center">
+                        <i class="fa-solid fa-paw text-pink-400 mr-1.5"></i> Server Roster
+                    </span>
+                    <span id="roster-count" class="text-[10px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full font-bold">0 cats</span>
+                </div>
+                <div id="roster-list" class="flex-1 overflow-y-auto space-y-1 pr-1 text-xs">
+                    <div class="text-slate-400 text-center py-4 italic text-[11px]">No Wigglecats hatched yet. Hatch one to start!</div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <!-- HATCH WIGGLECAT MODAL -->
+    <div id="hatch-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+        <div class="glass-panel p-6 rounded-3xl shadow-2xl max-w-sm w-full mx-4 text-center">
+            <div class="w-16 h-16 bg-gradient-to-tr from-pink-500 to-purple-500 rounded-2xl mx-auto flex items-center justify-center text-white text-2xl shadow-lg mb-4 animate-spin-slow">
+                <i class="fa-solid fa-egg"></i>
+            </div>
+            <h2 class="text-xl font-black text-slate-900 mb-1">Hatch a Wigglecat</h2>
+            <p class="text-slate-600 text-xs mb-4">Name your new creature! All body traits, round heads, ears, legs & wings are randomized.</p>
+            
+            <input type="text" id="hatch-cat-name" placeholder="Enter Wigglecat Name..." class="w-full px-4 py-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-pink-500 focus:outline-none bg-white text-slate-800 font-bold text-sm mb-4 text-center" value="Wiggly">
+            
+            <div class="flex space-x-2">
+                <button onclick="closeHatchModal()" class="flex-1 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs transition-all">Cancel</button>
+                <button onclick="confirmHatchCat()" class="flex-1 py-3 bg-pink-500 hover:bg-pink-600 text-white font-bold rounded-xl text-xs shadow transition-all">Hatch Now!</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- CUSTOM HOUSE BUILDER MODAL -->
+    <div id="house-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+        <div class="glass-panel p-6 rounded-3xl shadow-2xl max-w-sm w-full mx-4 text-left">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-lg font-black text-slate-900 flex items-center"><i class="fa-solid fa-house text-cyan-500 mr-2"></i> Custom House Builder</h2>
+                <button onclick="closeHouseModal()" class="text-slate-400 hover:text-slate-700"><i class="fa-solid fa-xmark text-lg"></i></button>
+            </div>
+            <p class="text-slate-600 text-xs mb-4">Customize your architectural creation before placing it on the meadow.</p>
+            
+            <div class="space-y-3 text-xs font-bold text-slate-700 mb-6">
+                <div>
+                    <label class="block mb-1">Wall Color</label>
+                    <input type="color" id="house-wall-color" value="#cbd5e1" class="w-full h-10 rounded-xl cursor-pointer border border-slate-300">
+                </div>
+                <div>
+                    <label class="block mb-1">Roof Color</label>
+                    <input type="color" id="house-roof-color" value="#e11d48" class="w-full h-10 rounded-xl cursor-pointer border border-slate-300">
+                </div>
+                <div>
+                    <label class="block mb-1">House Scale / Size</label>
+                    <select id="house-scale-select" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800">
+                        <option value="1">Normal Cottage</option>
+                        <option value="1.5">Large Manor</option>
+                        <option value="0.7">Tiny Den</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="flex space-x-2">
+                <button onclick="closeHouseModal()" class="flex-1 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs transition-all">Cancel</button>
+                <button onclick="confirmBuildHouse()" class="flex-1 py-3 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-xl text-xs shadow transition-all">Place House</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- INSPECT / INTERACT CAT MODAL -->
+    <div id="inspect-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+        <div class="glass-panel p-6 rounded-3xl shadow-2xl max-w-sm w-full mx-4 text-center relative">
+            <button onclick="closeInspectModal()" class="absolute top-4 right-4 text-slate-400 hover:text-slate-700"><i class="fa-solid fa-xmark text-lg"></i></button>
+            <div class="w-16 h-16 bg-pink-100 text-pink-500 rounded-2xl mx-auto flex items-center justify-center text-2xl shadow mb-3">
+                <i class="fa-solid fa-cat"></i>
+            </div>
+            <h2 id="inspect-name" class="text-xl font-black text-slate-900 mb-1">Wigglecat</h2>
+            <div id="inspect-traits" class="text-xs text-slate-600 bg-white/60 p-3 rounded-xl mb-4 space-y-1 text-left border border-slate-200/60 font-medium"></div>
+            
+            <div class="grid grid-cols-2 gap-2">
+                <button onclick="triggerCatAction('pet')" class="py-2.5 bg-pink-500 hover:bg-pink-600 text-white font-bold rounded-xl text-xs shadow transition-all flex items-center justify-center space-x-1.5"><i class="fa-solid fa-hand-holding-heart"></i><span>Pet Cat</span></button>
+                <button onclick="triggerCatAction('wiggle')" class="py-2.5 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-xs shadow transition-all flex items-center justify-center space-x-1.5"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Super Wiggle</span></button>
+                <button onclick="triggerCatAction('donut')" class="py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-xl text-xs shadow transition-all flex items-center justify-center space-x-1.5"><i class="fa-solid fa-circle-notch"></i><span>Donut Form</span></button>
+                <button onclick="triggerCatAction('follow')" class="py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs shadow transition-all flex items-center justify-center space-x-1.5"><i class="fa-solid fa-person-walking"></i><span>Follow Me</span></button>
+            </div>
+        </div>
+    </div>
+
+    <!-- TOAST NOTIFICATION -->
+    <div id="toast" class="fixed bottom-6 left-1/2 transform -translate-x-1/2 bg-slate-900/90 backdrop-blur text-white px-5 py-3 rounded-2xl shadow-2xl text-xs font-bold transition-all duration-300 opacity-0 pointer-events-none z-50 flex items-center space-x-2">
+        <i id="toast-icon" class="fa-solid fa-bell text-pink-400"></i>
+        <span id="toast-text">Notification</span>
+    </div>
+
+    <!-- GAME ENGINE & MULTIPLAYER SCRIPT -->
+    <script>
+        // --- GLOBAL STATE ---
+        let gameActive = false;
+        let myGamertag = "WiggleMaster";
+        let serverName = "default-meadow";
+        let currentTool = 'interact'; // 'interact', 'build_tree', 'build_house'
+        let pendingHousePos = null;
+        let selectedCatId = null;
+
+        // Collections
+        let wigglecats = [];
+        let trees = [];
+        let houses = [];
+
+        // Three.js Core
+        let scene, camera, renderer, clock;
+        let playerGroup;
+        let keys = { w: false, a: false, s: false, d: false, space: false };
+        let camAngleX = 0, camAngleY = 0.5, camDist = 12;
+
+        // Load saved servers on start
+        window.addEventListener('DOMContentLoaded', () => {
+            renderSavedServersList();
+        });
+
+        function getSavedServers() {
+            try {
+                const s = localStorage.getItem('wigglecats_saved_servers');
+                return s ? JSON.parse(s) : [];
+            } catch(e) {
+                return [];
+            }
+        }
+
+        function renderSavedServersList() {
+            const list = document.getElementById('saved-servers-list');
+            const section = document.getElementById('saved-servers-section');
+            const servers = getSavedServers();
+            if (servers.length === 0) {
+                section.classList.add('hidden');
+                return;
+            }
+            section.classList.remove('hidden');
+            list.innerHTML = '';
+            servers.forEach(srv => {
+                const btn = document.createElement('button');
+                btn.className = 'px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-bold border border-slate-300 transition-all';
+                btn.innerText = srv;
+                btn.onclick = () => {
+                    document.getElementById('input-server').value = srv;
+                };
+                list.appendChild(btn);
+            });
+        }
+
+        function saveCurrentServerBookmark() {
+            let servers = getSavedServers();
+            if (!servers.includes(serverName)) {
+                servers.push(serverName);
+                try {
+                    localStorage.setItem('wigglecats_saved_servers', JSON.stringify(servers));
+                } catch(e){}
+            }
+            renderSavedServersList();
+            document.getElementById('server-bookmarked-status').innerText = "Saved";
+            showToast(`Server "${serverName}" saved to your bookmarks! 🌟`, "fa-bookmark");
+        }
+
+        // --- JOIN GAME ---
+        function joinServer() {
+            const tagInput = document.getElementById('input-gamertag').value.trim();
+            const srvInput = document.getElementById('input-server').value.trim();
+            if (tagInput) myGamertag = tagInput;
+            if (srvInput) serverName = srvInput;
+
+            document.getElementById('join-screen').classList.add('hidden');
+            document.getElementById('game-ui').classList.remove('hidden');
+            document.getElementById('hud-server-name').innerText = `Server: ${serverName}`;
+            document.getElementById('hud-player-name').innerText = myGamertag;
+
+            initGameEngine();
+            showToast(`Joined server "${serverName}" as ${myGamertag}! 🌿`, "fa-globe");
+        }
+
+        // --- TOAST HELPER ---
+        function showToast(text, iconClass = 'fa-bell') {
+            const toast = document.getElementById('toast');
+            document.getElementById('toast-text').innerText = text;
+            document.getElementById('toast-icon').className = `fa-solid ${iconClass} text-pink-400`;
+            toast.classList.remove('opacity-0', 'pointer-events-none');
+            toast.classList.add('opacity-100');
+            setTimeout(() => {
+                toast.classList.remove('opacity-100');
+                toast.classList.add('opacity-0', 'pointer-events-none');
+            }, 3000);
+        }
+
+        // --- UI DRAWER / MODAL TOGGLES ---
+        function toggleChatDrawer() {
+            const drawer = document.getElementById('chat-drawer');
+            drawer.classList.toggle('hidden');
+        }
+        function openHatchModal() { document.getElementById('hatch-modal').classList.remove('hidden'); }
+        function closeHatchModal() { document.getElementById('hatch-modal').classList.add('hidden'); }
+        function closeInspectModal() { document.getElementById('inspect-modal').classList.add('hidden'); }
+        function closeHouseModal() { document.getElementById('house-modal').classList.add('hidden'); }
+
+        function setTool(tool) {
+            currentTool = tool;
+            ['interact', 'tree', 'house'].forEach(t => {
+                const btn = document.getElementById(`tool-${t}`);
+                if(btn) {
+                    btn.classList.remove('bg-pink-600', 'bg-emerald-600', 'bg-cyan-600');
+                    btn.classList.add('bg-slate-700');
+                }
+            });
+            const activeBtn = document.getElementById(`tool-${tool === 'build_tree' ? 'tree' : tool === 'build_house' ? 'house' : 'interact'}`);
+            if(activeBtn) {
+                activeBtn.classList.remove('bg-slate-700');
+                if(tool === 'interact') activeBtn.classList.add('bg-pink-600');
+                if(tool === 'build_tree') activeBtn.classList.add('bg-emerald-600');
+                if(tool === 'build_house') activeBtn.classList.add('bg-cyan-600');
+            }
+            showToast(`Active Tool: ${tool.replace('_', ' ').toUpperCase()}`, "fa-tools");
+        }
+
+        function sendChatMessage() {
+            const input = document.getElementById('chat-input');
+            const msg = input.value.trim();
+            if(!msg) return;
+            appendChatMessage(myGamertag, msg, true);
+            input.value = '';
+        }
+
+        function appendChatMessage(sender, text, isMe = false) {
+            const box = document.getElementById('chat-messages');
+            const div = document.createElement('div');
+            div.className = `p-2 rounded-xl ${isMe ? 'bg-indigo-600/30 text-white ml-4' : 'bg-slate-800 text-slate-200 mr-4'}`;
+            div.innerHTML = `<span class="font-extrabold ${isMe ? 'text-pink-400' : 'text-cyan-400'}">${sender}:</span> ${escapeHtml(text)}`;
+            box.appendChild(div);
+            box.scrollTop = box.scrollHeight;
+            if(document.getElementById('chat-drawer').classList.contains('hidden')) {
+                const badge = document.getElementById('chat-badge');
+                badge.classList.remove('hidden');
+                let count = parseInt(badge.innerText || '0') + 1;
+                badge.innerText = count;
+            }
+        }
+
+        function escapeHtml(str) {
+            return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        }
+
+        // --- CREATOR HELPER FOR TEXT SPRITES (GAMERTAGS) ---
+        function createTextSprite(message, bgColor = 'rgba(15, 23, 42, 0.85)') {
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d');
+            canvas.width = 256;
+            canvas.height = 64;
+            
+            context.fillStyle = bgColor;
+            context.beginPath();
+            context.roundRect(4, 4, 248, 56, 16);
+            context.fill();
+            context.lineWidth = 3;
+            context.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+            context.stroke();
+
+            context.font = 'bold 24px Inter, sans-serif';
+            context.fillStyle = '#ffffff';
+            context.textAlign = 'center';
+            context.textBaseline = 'middle';
+            context.fillText(message, 128, 32);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            const spriteMaterial = new THREE.SpriteMaterial({ map: texture, transparent: true });
+            const sprite = new THREE.Sprite(spriteMaterial);
+            sprite.scale.set(1.8, 0.45, 1);
+            return sprite;
+        }
+
+        // --- PROCEDURAL WIGGLECAT CLASS ---
+        class Wigglecat {
+            constructor(name) {
+                this.id = 'cat_' + Math.random().toString(36).substr(2, 9);
+                this.name = name || 'Wiggly';
+                this.lengthFactor = 0.8 + Math.random() * 1.2;
+                this.legCount = [4, 6, 8][Math.floor(Math.random() * 3)];
+                this.wingType = ['none', 'dove', 'bat', 'ladybug'][Math.floor(Math.random() * 4)];
+                this.pattern = Math.random() > 0.5 ? 'polka' : 'striped';
+                this.primaryColor = new THREE.Color().setHSL(Math.random(), 0.75, 0.65);
+                this.patternColor = new THREE.Color().setHSL(Math.random(), 0.85, 0.45);
+                this.wiggleFactor = 0.8 + Math.random() * 0.8;
+                
+                this.group = new THREE.Group();
+                this.group.position.set((Math.random() - 0.5) * 40, 0, (Math.random() - 0.5) * 40);
+                this.targetPos = this.group.position.clone();
+                this.state = 'wander';
+                this.stateTimer = 0;
+                this.isFollowing = false;
+                this.isDonut = false;
+
+                this.buildModel();
+                scene.add(this.group);
+            }
+
+            buildModel() {
+                while(this.group.children.length > 0) { this.group.remove(this.group.children[0]); }
+
+                const mainMat = new THREE.MeshStandardMaterial({ color: this.primaryColor, roughness: 0.4 });
+                const detailMat = new THREE.MeshStandardMaterial({ color: this.patternColor, roughness: 0.3 });
+
+                // Triangular Prism Body perfectly aligned along Z-axis (no 90-degree offset)
+                const bodyLength = 2.2 * this.lengthFactor;
+                const bodyGeo = createTriangularPrismGeometry(1.2, 1.1, bodyLength);
+                
+                const mainBody = new THREE.Mesh(bodyGeo, mainMat);
+                mainBody.position.y = 0.65; 
+                mainBody.castShadow = true;
+                mainBody.receiveShadow = true;
+                this.group.add(mainBody);
+                this.mainBody = mainBody;
+
+                // Round Sphere Head perfectly snapped and aligned to the front apex (+Z end of body)
+                const headGroup = new THREE.Group();
+                headGroup.position.set(0, 0.65, bodyLength / 2);
+
+                const headBase = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 16), mainMat);
+                headBase.castShadow = true;
+                headGroup.add(headBase);
+
+                // Larger Dot Eyes
+                const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+                const eyeGeo = new THREE.SphereGeometry(0.1, 10, 10);
+                const lEye = new THREE.Mesh(eyeGeo, eyeMat);
+                lEye.position.set(0.22, 0.12, 0.45);
+                headGroup.add(lEye);
+                const rEye = new THREE.Mesh(eyeGeo, eyeMat);
+                rEye.position.set(-0.22, 0.12, 0.45);
+                headGroup.add(rEye);
+
+                // Larger Triangle Nose
+                const noseMat = new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.2 });
+                const nose = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.18, 4), noseMat);
+                nose.rotation.x = Math.PI / 2;
+                nose.position.set(0, -0.05, 0.52);
+                headGroup.add(nose);
+
+                // Triangular Ears
+                const earGeo = new THREE.ConeGeometry(0.22, 0.45, 4);
+                const lEar = new THREE.Mesh(earGeo, detailMat);
+                lEar.position.set(0.28, 0.58, 0.02);
+                lEar.rotation.x = -0.15;
+                headGroup.add(lEar);
+                const rEar = lEar.clone();
+                rEar.position.x = -0.28;
+                headGroup.add(rEar);
+
+                mainBody.add(headGroup);
+                this.headGroup = headGroup;
+
+                // Segmented Legs perfectly snapped to bottom base of triangular prism
+                const legGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.7, 8);
+                this.legs = [];
+                for (let i = 0; i < this.legCount; i++) {
+                    const leg = new THREE.Mesh(legGeo, detailMat);
+                    leg.castShadow = true;
+                    const ratio = i / (this.legCount - 1 || 1);
+                    const posZ = (ratio - 0.5) * (bodyLength * 0.7);
+                    const side = (i % 2 === 0) ? 1.0 : -1.0;
+                    leg.position.set(side * 0.52, -0.35, posZ);
+                    mainBody.add(leg);
+                    this.legs.push({ mesh: leg, side });
+                }
+
+                // Cute Wagging Tail snapped cleanly to the rear apex (-Z end of body)
+                const tailPivot = new THREE.Group();
+                tailPivot.position.set(0, 0.45, -bodyLength / 2);
+                const tailMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 1.1, 8), detailMat);
+                tailMesh.position.set(0, 0.45, -0.25);
+                tailMesh.rotation.x = -0.45;
+                tailMesh.castShadow = true;
+                tailPivot.add(tailMesh);
+                mainBody.add(tailPivot);
+                this.tailPivot = tailPivot;
+
+                // Polished Articulated Bone & Joint Wings Structure with Dotted Ladybug Wings
+                if (this.wingType !== 'none') {
+                    const wingGroup = new THREE.Group();
+                    wingGroup.position.set(0, 0.55, 0);
+                    mainBody.add(wingGroup);
+                    this.wingGroup = wingGroup;
+
+                    if (this.wingType === 'bat') {
+                        const boneMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.3 });
+                        const membraneMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, side: THREE.DoubleSide });
+
+                        const lRoot = new THREE.Group();
+                        lRoot.position.set(0.6, 0, 0);
+                        wingGroup.add(lRoot);
+                        this.lWingRoot = lRoot;
+
+                        const lHumerus = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.2), boneMat);
+                        lHumerus.rotation.z = -Math.PI / 4;
+                        lHumerus.position.set(0.6, 0.4, 0);
+                        lRoot.add(lHumerus);
+
+                        const lMembrane = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.8), membraneMat);
+                        lMembrane.position.set(1.2, 0, 0);
+                        lRoot.add(lMembrane);
+
+                        const rRoot = new THREE.Group();
+                        rRoot.position.set(-0.6, 0, 0);
+                        wingGroup.add(rRoot);
+                        this.rWingRoot = rRoot;
+
+                        const rHumerus = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.2), boneMat);
+                        rHumerus.rotation.z = Math.PI / 4;
+                        rHumerus.position.set(-0.6, 0.4, 0);
+                        rRoot.add(rHumerus);
+
+                        const rMembrane = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.8), membraneMat);
+                        rMembrane.position.set(-1.2, 0, 0);
+                        rRoot.add(rMembrane);
+
+                    } else if (this.wingType === 'dove') {
+                        const featherMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4, side: THREE.DoubleSide });
+                        
+                        const lRoot = new THREE.Group();
+                        lRoot.position.set(0.62, 0.1, 0);
+                        wingGroup.add(lRoot);
+                        this.lWingRoot = lRoot;
+
+                        for (let f = 0; f < 5; f++) {
+                            const feather = new THREE.Mesh(new THREE.BoxGeometry(1.4 + f * 0.25, 0.04, 0.22), featherMat);
+                            feather.position.set(f * 0.4, 0, f * 0.22);
+                            feather.rotation.y = 0.12 * f;
+                            lRoot.add(feather);
+                        }
+
+                        const rRoot = new THREE.Group();
+                        rRoot.position.set(-0.62, 0.1, 0);
+                        wingGroup.add(rRoot);
+                        this.rWingRoot = rRoot;
+
+                        for (let f = 0; f < 5; f++) {
+                            const feather = new THREE.Mesh(new THREE.BoxGeometry(1.4 + f * 0.25, 0.04, 0.22), featherMat);
+                            feather.position.set(-(f * 0.4), 0, f * 0.22);
+                            feather.rotation.y = -0.12 * f;
+                            rRoot.add(feather);
+                        }
+                    } else {
+                        // Ladybug wings with spots
+                        const bugMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.2 });
+                        const spotMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+
+                        const lRoot = new THREE.Group();
+                        lRoot.position.set(0.68, 0.15, 0);
+                        wingGroup.add(lRoot);
+                        this.lWingRoot = lRoot;
+
+                        const lWing = new THREE.Mesh(new THREE.SphereGeometry(1.0, 8, 8), bugMat);
+                        lWing.scale.set(0.8, 0.1, 1.6);
+                        lRoot.add(lWing);
+                        for (let s = 0; s < 3; s++) {
+                            const spot = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 6), spotMat);
+                            spot.position.set(0.2 * (s-1), 0.14, (s-1)*0.5);
+                            lRoot.add(spot);
+                        }
+
+                        const rRoot = new THREE.Group();
+                        rRoot.position.set(-0.68, 0.15, 0);
+                        wingGroup.add(rRoot);
+                        this.rWingRoot = rRoot;
+
+                        const rWing = new THREE.Mesh(new THREE.SphereGeometry(1.0, 8, 8), bugMat);
+                        rWing.scale.set(0.8, 0.1, 1.6);
+                        rRoot.add(rWing);
+                        for (let s = 0; s < 3; s++) {
+                            const spot = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 6), spotMat);
+                            spot.position.set(0.2 * (s-1), 0.14, (s-1)*0.5);
+                            rRoot.add(spot);
+                        }
+                    }
+                }
+
+                // Add floating gamertag safely higher above cat head so it never clips
+                const nameSprite = createTextSprite(this.name, 'rgba(190, 24, 93, 0.85)');
+                nameSprite.position.set(0, 2.35, 0);
+                this.group.add(nameSprite);
+
+                this.group.userData.cat = this;
+            }
+
+            update(delta) {
+                this.stateTimer -= delta;
+                const distFromRiver = Math.abs(this.group.position.x);
+                const isSwimming = distFromRiver < 4.5;
+
+                if (this.isFollowing && playerGroup) {
+                    const playerPos = playerGroup.position;
+                    const dirToPlayer = new THREE.Vector3().subVectors(playerPos, this.group.position);
+                    const dist = dirToPlayer.length();
+                    if (dist > 3.0) {
+                        dirToPlayer.y = 0;
+                        dirToPlayer.normalize();
+                        this.group.position.addScaledVector(dirToPlayer, 3.5 * delta);
+                        
+                        const targetRot = Math.atan2(dirToPlayer.x, dirToPlayer.z);
+                        let diff = targetRot - this.group.rotation.y;
+                        while (diff < -Math.PI) diff += Math.PI * 2;
+                        while (diff > Math.PI) diff -= Math.PI * 2;
+                        this.group.rotation.y += diff * Math.min(1, delta * 8.0);
+                    }
+                } else {
+                    if (this.stateTimer <= 0) {
+                        this.stateTimer = 4 + Math.random() * 6;
+                        const action = Math.random();
+                        if (action < 0.4) {
+                            this.state = 'wander';
+                            const angle = Math.random() * Math.PI * 2;
+                            const rad = 5 + Math.random() * 15;
+                            this.targetPos.set(this.group.position.x + Math.cos(angle)*rad, 0, this.group.position.z + Math.sin(angle)*rad);
+                        } else if (action < 0.7) {
+                            this.state = 'rest';
+                        } else {
+                            this.state = 'swim';
+                        }
+                    }
+
+                    if (this.state === 'wander' || this.state === 'swim') {
+                        const dir = new THREE.Vector3().subVectors(this.targetPos, this.group.position);
+                        dir.y = 0;
+                        if (dir.length() < 1.5) {
+                            this.stateTimer = 0;
+                        } else {
+                            dir.normalize();
+                            const targetRot = Math.atan2(dir.x, dir.z);
+                            let diff = targetRot - this.group.rotation.y;
+                            while (diff < -Math.PI) diff += Math.PI * 2;
+                            while (diff > Math.PI) diff -= Math.PI * 2;
+                            this.group.rotation.y += diff * Math.min(1, delta * 8.0);
+
+                            const speed = (isSwimming ? 2.0 : 2.6) * (this.isDonut ? 0 : 1);
+                            this.group.position.addScaledVector(dir, speed * delta);
+                        }
+                    }
+                }
+
+                this.group.position.y = 0;
+
+                const time = clock.getElapsedTime() * 10 * this.wiggleFactor;
+                if (this.mainBody) {
+                    this.mainBody.position.y = isSwimming ? (0.65 + Math.sin(time * 0.8) * 0.15) : (0.85 + Math.abs(Math.sin(time)) * 0.18);
+                }
+                
+                if (this.legs) {
+                    this.legs.forEach((l, i) => {
+                        l.mesh.rotation.x = Math.sin(time + i) * 0.35;
+                    });
+                }
+
+                if (this.tailPivot) {
+                    this.tailPivot.rotation.z = Math.sin(time * 1.2) * 0.45;
+                }
+
+                if (this.lWingRoot && this.rWingRoot) {
+                    const flapSpeed = isSwimming ? 4.5 : 10.0;
+                    const flap = Math.sin(clock.getElapsedTime() * flapSpeed) * 0.55;
+                    this.lWingRoot.rotation.z = 0.2 + flap;
+                    this.rWingRoot.rotation.z = -0.2 - flap;
+                }
+            }
+        }
+
+        // Helper: Create Triangular Prism Geometry manually
+        function createTriangularPrismGeometry(width, height, length) {
+            const geom = new THREE.BufferGeometry();
+            const hw = width / 2;
+            const hl = length / 2;
+            
+            const vertices = new Float32Array([
+                -hw, 0, hl,   hw, 0, hl,   0, height, hl,
+                -hw, 0, -hl,  0, height, -hl,  hw, 0, -hl,
+                -hw, 0, hl,   -hw, 0, -hl,  hw, 0, -hl,
+                -hw, 0, hl,   hw, 0, -hl,   hw, 0, hl,
+                -hw, 0, hl,   0, height, hl,   0, height, -hl,
+                -hw, 0, hl,   0, height, -hl,  -hw, 0, -hl,
+                hw, 0, hl,    hw, 0, -hl,   0, height, -hl,
+                hw, 0, hl,    0, height, -hl, 0, height, hl
+            ]);
+            
+            geom.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+            geom.computeVertexNormals();
+            return geom;
+        }
+
+        // --- GAME ENGINE INITIALIZATION ---
+        function initGameEngine() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xb2f5ea);
+            scene.fog = new THREE.FogExp2(0xb2f5ea, 0.015);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            clock = new THREE.Clock();
+
+            // Lighting
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
+            scene.add(ambientLight);
+
+            const sun = new THREE.DirectionalLight(0xfffbeb, 1.1);
+            sun.position.set(40, 60, 30);
+            sun.castShadow = true;
+            sun.shadow.mapSize.width = 2048;
+            sun.shadow.mapSize.height = 2048;
+            sun.shadow.camera.near = 0.5;
+            sun.shadow.camera.far = 200;
+            const d = 50;
+            sun.shadow.camera.left = -d;
+            sun.shadow.camera.right = d;
+            sun.shadow.camera.top = d;
+            sun.shadow.camera.bottom = -d;
+            scene.add(sun);
+
+            createMeadowTerrain();
+            createPlayerCharacter();
+
+            // Event Listeners
+            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('keydown', (e) => handleKey(e, true));
+            window.addEventListener('keyup', (e) => handleKey(e, false));
+            window.addEventListener('mousedown', onCanvasMouseDown);
+
+            gameActive = true;
+            animate();
+        }
+
+        // --- TERRAIN & RIVER ---
+        function createMeadowTerrain() {
+            const groundGeo = new THREE.PlaneGeometry(300, 300, 64, 64);
+            const groundMat = new THREE.MeshStandardMaterial({ color: 0x4ade80, roughness: 0.8 });
+            const ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            const riverGeo = new THREE.PlaneGeometry(12, 300, 32, 32);
+            const riverMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.2, transparent: true, opacity: 0.85 });
+            const river = new THREE.Mesh(riverGeo, riverMat);
+            river.rotation.x = -Math.PI / 2;
+            river.position.y = 0.04;
+            river.receiveShadow = true;
+            scene.add(river);
+
+            for (let i = 0; i < 25; i++) {
+                const x = (Math.random() - 0.5) * 180;
+                const z = (Math.random() - 0.5) * 180;
+                if (Math.abs(x) > 8) createLowPolyTree(x, z);
+            }
+        }
+
+        function createLowPolyTree(x, z) {
+            const treeGroup = new THREE.Group();
+            treeGroup.position.set(x, 0, z);
+
+            const trunkMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 });
+            const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.6, 3, 8), trunkMat);
+            trunk.position.y = 1.5;
+            trunk.castShadow = true;
+            treeGroup.add(trunk);
+
+            const leavesMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.6 });
+            const leaves = new THREE.Mesh(new THREE.ConeGeometry(2.5, 4, 7), leavesMat);
+            leaves.position.y = 4.2;
+            leaves.castShadow = true;
+            treeGroup.add(leaves);
+
+            scene.add(treeGroup);
+            trees.push(treeGroup);
+            document.getElementById('stat-tree-count').innerText = trees.length;
+        }
+
+        function createCustomHouse(x, z, wallColor, roofColor, scale) {
+            const houseGroup = new THREE.Group();
+            houseGroup.position.set(x, 0, z);
+            houseGroup.scale.set(scale, scale, scale);
+
+            const wallMat = new THREE.MeshStandardMaterial({ color: wallColor, roughness: 0.5 });
+            const walls = new THREE.Mesh(new THREE.BoxGeometry(3.5, 2.5, 3.5), wallMat);
+            walls.position.y = 1.25;
+            walls.castShadow = true;
+            walls.receiveShadow = true;
+            houseGroup.add(walls);
+
+            const roofMat = new THREE.MeshStandardMaterial({ color: roofColor, roughness: 0.4 });
+            const roof = new THREE.Mesh(new THREE.ConeGeometry(2.8, 1.8, 4), roofMat);
+            roof.position.y = 3.4;
+            roof.rotation.y = Math.PI / 4;
+            roof.castShadow = true;
+            houseGroup.add(roof);
+
+            scene.add(houseGroup);
+            houses.push(houseGroup);
+        }
+
+        // --- PLAYER CHARACTER (High fidelity bipedal with blue shirt, properly fitted red hat, face & arms) ---
+        function createPlayerCharacter() {
+            playerGroup = new THREE.Group();
+            playerGroup.position.set(0, 0, 10);
+
+            const skinMat = new THREE.MeshStandardMaterial({ color: 0xfde047, roughness: 0.5 });
+            const shirtMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.4 });
+            const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
+            const hatMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.3 });
+
+            // Torso (Blue Shirt)
+            const torso = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.0, 0.45), shirtMat);
+            torso.position.y = 1.2;
+            torso.castShadow = true;
+            playerGroup.add(torso);
+
+            // Head
+            const head = new THREE.Mesh(new THREE.SphereGeometry(0.42, 16, 16), skinMat);
+            head.position.y = 1.95;
+            head.castShadow = true;
+            playerGroup.add(head);
+
+            // Face Details (Eyes & Smile)
+            const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+            const lEye = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), eyeMat);
+            lEye.position.set(0.14, 2.0, 0.36);
+            playerGroup.add(lEye);
+            const rEye = lEye.clone();
+            rEye.position.x = -0.14;
+            playerGroup.add(rEye);
+
+            // Properly Fitted Red Hat precisely positioned on top of Head
+            const hatGroup = new THREE.Group();
+            hatGroup.position.set(0, 2.22, 0);
+            const hatBase = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 0.18, 16), hatMat);
+            hatBase.position.y = 0.08;
+            hatGroup.add(hatBase);
+            const hatVisor = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.04, 0.35), hatMat);
+            hatVisor.position.set(0, 0.02, 0.28);
+            hatGroup.add(hatVisor);
+            playerGroup.add(hatGroup);
+
+            // Legs
+            const lLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.15, 0.9, 8), pantsMat);
+            lLeg.position.set(0.22, 0.45, 0);
+            playerGroup.add(lLeg);
+            const rLeg = lLeg.clone();
+            rLeg.position.x = -0.22;
+            playerGroup.add(rLeg);
+
+            // Arms
+            const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.12, 0.85, 8), shirtMat);
+            lArm.position.set(0.58, 1.25, 0);
+            playerGroup.add(lArm);
+            const rArm = lArm.clone();
+            rArm.position.x = -0.58;
+            playerGroup.add(rArm);
+
+            // Floating Gamertag above player head
+            const playerTag = createTextSprite(myGamertag, 'rgba(37, 99, 235, 0.85)');
+            playerTag.position.set(0, 2.75, 0);
+            playerGroup.add(playerTag);
+
+            playerGroup.userData = { lArm, rArm, lLeg, rLeg };
+
+            scene.add(playerGroup);
+        }
+
+        // --- CONTROLS & INPUT ---
+        let isMouseDown = false;
+        let mouseX = 0, mouseY = 0;
+
+        function handleKey(e, isDown) {
+            if (e.target.tagName === 'INPUT') return;
+            switch(e.code) {
+                case 'KeyW': case 'ArrowUp': keys.w = isDown; break;
+                case 'KeyA': case 'ArrowLeft': keys.a = isDown; break;
+                case 'KeyS': case 'ArrowDown': keys.s = isDown; break;
+                case 'KeyD': case 'ArrowRight': keys.d = isDown; break;
+                case 'Space': keys.space = isDown; break;
+            }
+        }
+
+        window.addEventListener('mousedown', (e) => {
+            if (e.button === 2 || e.altKey) {
+                isMouseDown = true;
+                mouseX = e.clientX;
+                mouseY = e.clientY;
+            }
+        });
+        window.addEventListener('mouseup', () => { isMouseDown = false; });
+        window.addEventListener('mousemove', (e) => {
+            if (isMouseDown) {
+                const dx = e.clientX - mouseX;
+                const dy = e.clientY - mouseY;
+                camAngleX -= dx * 0.005;
+                camAngleY = Math.max(0.1, Math.min(1.4, camAngleY - dy * 0.005));
+                mouseX = e.clientX;
+                mouseY = e.clientY;
+            }
+        });
+
+        function onCanvasMouseDown(e) {
+            if (e.target.tagName !== 'CANVAS' || e.button !== 0) return;
+            const raycaster = new THREE.Raycaster();
+            const mouse = new THREE.Vector2(
+                (e.clientX / window.innerWidth) * 2 - 1,
+                -(e.clientY / window.innerHeight) * 2 + 1
+            );
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(scene.children, true);
+
+            if (currentTool === 'build_tree') {
+                if (intersects.length > 0) {
+                    const pt = intersects[0].point;
+                    createLowPolyTree(pt.x, pt.z);
+                    showToast("Planted a new tree! 🌳", "fa-tree");
+                }
+            } else if (currentTool === 'build_house') {
+                if (intersects.length > 0) {
+                    pendingHousePos = intersects[0].point;
+                    document.getElementById('house-modal').classList.remove('hidden');
+                }
+            } else if (currentTool === 'interact') {
+                for (let hit of intersects) {
+                    let obj = hit.object;
+                    while (obj.parent && !obj.userData.cat) {
+                        obj = obj.parent;
+                    }
+                    if (obj.userData && obj.userData.cat) {
+                        openInspectModal(obj.userData.cat);
+                        break;
+                    }
+                }
+            }
+        }
+
+        function confirmHatchCat() {
+            const nameInput = document.getElementById('hatch-cat-name').value.trim() || 'Wiggly';
+            closeHatchModal();
+            hatchWigglecatNamed(nameInput);
+        }
+
+        function hatchWigglecatNamed(name) {
+            const cat = new Wigglecat(name);
+            wigglecats.push(cat);
+            updateRosterUI();
+            showToast(`Successfully hatched ${cat.name}! 🐾`, "fa-cat");
+        }
+
+        function callWigglecats() {
+            if(!playerGroup) return;
+            wigglecats.forEach(c => {
+                c.isFollowing = true;
+            });
+            showToast("Called all Wigglecats to follow you! 🐾", "fa-bullhorn");
+        }
+
+        function confirmBuildHouse() {
+            closeHouseModal();
+            if(!pendingHousePos) return;
+            const wallColor = document.getElementById('house-wall-color').value;
+            const roofColor = document.getElementById('house-roof-color').value;
+            const scale = parseFloat(document.getElementById('house-scale-select').value);
+            createCustomHouse(pendingHousePos.x, pendingHousePos.z, wallColor, roofColor, scale);
+        }
+
+        function openInspectModal(cat) {
+            selectedCatId = cat.id;
+            document.getElementById('inspect-name').innerText = cat.name;
+            document.getElementById('inspect-traits').innerHTML = `
+                <div><b>Body Length:</b> ${cat.lengthFactor > 1.2 ? 'Slinky & Long' : 'Short & Stubby'}</div>
+                <div><b>Leg Count:</b> ${cat.legCount} legs</div>
+                <div><b>Wings:</b> ${cat.wingType.toUpperCase()}</div>
+                <div><b>Pattern:</b> ${cat.pattern}</div>
+            `;
+            document.getElementById('inspect-modal').classList.remove('hidden');
+        }
+
+        function triggerCatAction(action) {
+            const cat = wigglecats.find(c => c.id === selectedCatId);
+            if(!cat) return;
+            if(action === 'pet') {
+                showToast(`You petted ${cat.name}! Purrrrr... ❤️`, "fa-heart");
+            } else if(action === 'wiggle') {
+                cat.wiggleFactor *= 1.8;
+                setTimeout(() => cat.wiggleFactor /= 1.8, 4000);
+                showToast(`${cat.name} is doing a Super Wiggle! ✨`, "fa-wand-magic-sparkles");
+            } else if(action === 'donut') {
+                cat.isDonut = !cat.isDonut;
+                showToast(`${cat.name} transformed! 🍩`, "fa-circle-notch");
+            } else if(action === 'follow') {
+                cat.isFollowing = !cat.isFollowing;
+                showToast(`${cat.name} is ${cat.isFollowing ? 'now following you!' : 'free roaming!'}`, "fa-person-walking");
+            }
+            closeInspectModal();
+        }
+
+        function updateRosterUI() {
+            const list = document.getElementById('roster-list');
+            document.getElementById('stat-cat-count').innerText = wigglecats.length;
+            document.getElementById('roster-count').innerText = `${wigglecats.length} cats`;
+
+            if(wigglecats.length === 0) {
+                list.innerHTML = `<div class="text-slate-400 text-center py-4 italic text-[11px]">No Wigglecats hatched yet. Hatch one to start!</div>`;
+                return;
+            }
+
+            list.innerHTML = '';
+            wigglecats.forEach(c => {
+                const item = document.createElement('div');
+                item.className = 'flex justify-between items-center bg-slate-800/80 hover:bg-slate-800 p-2 rounded-xl text-white cursor-pointer';
+                item.innerHTML = `
+                    <div class="flex items-center space-x-2">
+                        <i class="fa-solid fa-cat text-pink-400"></i>
+                        <span class="font-bold text-xs">${c.name}</span>
+                    </div>
+                    <span class="text-[10px] text-slate-400 uppercase">${c.wingType}</span>
+                `;
+                item.onclick = () => openInspectModal(c);
+                list.appendChild(item);
+            });
+        }
+
+        // --- MAIN GAME LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+            if (!gameActive) return;
+
+            const delta = clock.getDelta();
+
+            // Player Movement
+            if (playerGroup) {
+                const moveSpeed = 7.0 * delta;
+                let moved = false;
+                const forward = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), camAngleX);
+                const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), camAngleX);
+
+                const moveDir = new THREE.Vector3();
+                if (keys.w) { moveDir.add(forward); moved = true; }
+                if (keys.s) { moveDir.sub(forward); moved = true; }
+                if (keys.a) { moveDir.sub(right); moved = true; }
+                if (keys.d) { moveDir.add(right); moved = true; }
+
+                if (moved) {
+                    moveDir.y = 0;
+                    moveDir.normalize();
+                    playerGroup.position.addScaledVector(moveDir, moveSpeed);
+                    const targetRot = Math.atan2(moveDir.x, moveDir.z);
+                    playerGroup.rotation.y = targetRot;
+
+                    const walkCycle = clock.getElapsedTime() * 14;
+                    if(playerGroup.userData.lArm) {
+                        playerGroup.userData.lArm.rotation.x = Math.sin(walkCycle) * 0.5;
+                        playerGroup.userData.rArm.rotation.x = -Math.sin(walkCycle) * 0.5;
+                        playerGroup.userData.lLeg.rotation.x = -Math.sin(walkCycle) * 0.5;
+                        playerGroup.userData.rLeg.rotation.x = Math.sin(walkCycle) * 0.5;
+                    }
+                } else {
+                    if(playerGroup.userData.lArm) {
+                        playerGroup.userData.lArm.rotation.x = 0;
+                        playerGroup.userData.rArm.rotation.x = 0;
+                        playerGroup.userData.lLeg.rotation.x = 0;
+                        playerGroup.userData.rLeg.rotation.x = 0;
+                    }
+                }
+                playerGroup.position.y = 0;
+            }
+
+            // Update Wigglecats
+            wigglecats.forEach(cat => cat.update(delta));
+
+            // Camera follow (Orbit Camera only)
+            if (playerGroup) {
+                const cx = playerGroup.position.x + Math.sin(camAngleX) * camDist * Math.cos(camAngleY);
+                const cy = playerGroup.position.y + 2.5 + Math.sin(camAngleY) * camDist;
+                const cz = playerGroup.position.z + Math.cos(camAngleX) * camDist * Math.cos(camAngleY);
+                camera.position.set(cx, cy, cz);
+                camera.lookAt(playerGroup.position.x, playerGroup.position.y + 1.2, playerGroup.position.z);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+    </script>
+</body>
+</html>
+apps-fileview.texmex_20261130.08_p2
+wigglecats.html
+Displaying wigglecats.html.
