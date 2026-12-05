@@ -1,0 +1,12 @@
+{
+  "name": "wigglecats",
+  "version": "1.0.0",
+  "description": "Wigglecats 3D Sandbox & Local/LAN/Tailscale Multiplayer Server",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
